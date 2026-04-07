@@ -1,0 +1,84 @@
+name: Docker Security Scan
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  security-scan:
+    name: DockerScanner Security Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Build DockerScanner
+        run: |
+          cd dockerscanner
+          go build -o ../dockerscanner .
+
+      - name: Build application image
+        run: docker build -t myapp:${{ github.sha }} .
+
+      # Save image to tarball so scanner can work offline if needed
+      - name: Save image
+        run: docker save myapp:${{ github.sha }} -o image.tar
+
+      - name: Scan Docker image
+        run: |
+          ./dockerscanner \
+            --format sarif \
+            --output results.sarif \
+            --fail-on HIGH \
+            --severity LOW \
+            myapp:${{ github.sha }}
+        env:
+          # For private registries:
+          # REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          # REGISTRY_PASS: ${{ secrets.REGISTRY_PASS }}
+
+      - name: Upload SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()   # Upload even if scan fails the gate
+        with:
+          sarif_file: results.sarif
+          category: docker-security
+
+      - name: Generate JSON report as artifact
+        if: always()
+        run: |
+          ./dockerscanner \
+            --format json \
+            --output scan-report.json \
+            --severity LOW \
+            --quiet \
+            myapp:${{ github.sha }}
+
+      - name: Upload scan report artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-scan-report-${{ github.sha }}
+          path: |
+            scan-report.json
+            results.sarif
+          retention-days: 30
+
+  # Example: Block deployment if scan failed
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    needs: security-scan  # Won't run if security-scan fails
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Deploy to production
+        run: echo "Deploying safe image..."
